@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Sci-Quest: วงจรไฟฟ้า 2-Player VS (3 ด่าน x 3 ข้อ)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: Kanit & Russo One -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600;800&family=Russo+One&display=swap" rel="stylesheet">
+    
+    <!-- MediaPipe Face Mesh -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Kanit', 'sans-serif'],
+                        display: ['Russo One', 'sans-serif'],
+                    },
+                    colors: {
+                        sci: {
+                            dark: '#0B1021',
+                            p1: '#FF3366', // Player 1 Color (Red/Pink)
+                            p2: '#00F0FF', // Player 2 Color (Cyan)
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            overflow: hidden; background-color: #000; touch-action: none;
+        }
+
+        #input_video { display: none; }
+        #output_canvas {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1;
+        }
+
+        /* Glassmorphism Styles */
+        .glass-panel {
+            background: rgba(11, 16, 33, 0.88);
+            backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Player Specific Buttons */
+        .btn-p1 {
+            background: linear-gradient(135deg, rgba(255, 51, 102, 0.15), rgba(200, 0, 50, 0.15));
+            border: 1px solid rgba(255, 51, 102, 0.5);
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .btn-p1.hovered { background: rgba(255, 51, 102, 0.5); transform: scale(1.03); box-shadow: 0 0 20px rgba(255, 51, 102, 0.6); }
+        
+        .btn-p2 {
+            background: linear-gradient(135deg, rgba(0, 240, 255, 0.15), rgba(0, 120, 255, 0.15));
+            border: 1px solid rgba(0, 240, 255, 0.5);
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .btn-p2.hovered { background: rgba(0, 240, 255, 0.5); transform: scale(1.03); box-shadow: 0 0 20px rgba(0, 240, 255, 0.6); }
+
+        .btn-wrong {
+            background: rgba(50, 50, 50, 0.7) !important;
+            border-color: #333 !important;
+            opacity: 0.4;
+            transform: scale(0.95) !important;
+            pointer-events: none;
+        }
+        .btn-correct {
+            background: rgba(0, 255, 120, 0.6) !important;
+            border-color: #00FF78 !important;
+            box-shadow: 0 0 30px rgba(0, 255, 120, 0.8) !important;
+            transform: scale(1.05) !important;
+            z-index: 10;
+        }
+
+        /* Split Screen Divider */
+        .split-divider {
+            position: absolute; top: 0; bottom: 0; left: 50%;
+            width: 2px; background: linear-gradient(to bottom, transparent, rgba(255,255,255,0.4), transparent);
+            transform: translateX(-50%); z-index: 5; pointer-events: none;
+        }
+
+        /* Animations */
+        @keyframes fadeIn { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        .animate-fade-in { animation: fadeIn 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+        @keyframes pulse-vs { 0% { transform: scale(1); opacity: 0.2; } 50% { transform: scale(1.1); opacity: 0.5; } 100% { transform: scale(1); opacity: 0.2; } }
+        .vs-pulse { animation: pulse-vs 2.5s infinite; }
+        .no-select { user-select: none; -webkit-user-select: none; }
+        
+        /* Transparent Image Style with robust fallback */
+        .transparent-img {
+            background-color: transparent;
+            object-fit: contain;
+            pointer-events: none;
+            border: none;
+            filter: drop-shadow(0 0 12px rgba(255,255,255,0.3));
+        }
+    </style>
+</head>
+<body class="text-white no-select">
+
+    <video id="input_video" playsinline muted autoplay></video>
+    <canvas id="output_canvas"></canvas>
+
+    <!-- Visual Split Line -->
+    <div class="split-divider hidden" id="split_line"></div>
+
+    <!-- UI Layer -->
+    <div id="ui_layer" class="absolute inset-0 z-10 pointer-events-none flex flex-col justify-between p-2 md:p-3">
+        
+        <!-- Top HUD -->
+        <div id="hud" class="w-full flex justify-between items-center hidden z-20 pointer-events-auto px-2 pt-1">
+            <!-- P1 Score -->
+            <div class="glass-panel border border-sci-p1 rounded-xl px-3 py-1 flex items-center gap-2 min-w-[100px]">
+                <div class="text-sci-p1 font-bold text-sm">P1</div>
+                <div class="text-base md:text-lg font-black" id="p1_score">0</div>
+            </div>
+            
+            <!-- Round / Stage Indicator -->
+            <div class="glass-panel border border-white/30 rounded-full px-3 py-0.5 text-center">
+                <div class="text-[9px] text-gray-400 tracking-wider" id="stage_title_label">STAGE 1</div>
+                <div class="text-xs md:text-sm font-bold" id="level_display">ข้อ 1/3</div>
+            </div>
+
+            <!-- P2 Score -->
+            <div class="glass-panel border border-sci-p2 rounded-xl px-3 py-1 flex items-center gap-2 min-w-[100px] flex-row-reverse">
+                <div class="text-sci-p2 font-bold text-sm">P2</div>
+                <div class="text-base md:text-lg font-black" id="p2_score">0</div>
+            </div>
+        </div>
+
+        <!-- Main Game Area (Balanced & Centered) -->
+        <div id="game_area" class="w-full max-w-3xl mx-auto flex flex-col items-center justify-center hidden z-10 pointer-events-auto my-auto py-1">
+            
+            <!-- Shared Question Box -->
+            <div class="glass-panel border-2 border-white/20 rounded-2xl p-2 w-[92%] md:w-[68%] max-w-md mx-auto text-center shadow-xl mb-1.5 relative z-30 flex flex-col items-center">
+                <h2 id="q_title" class="text-gray-400 text-[10px] font-bold mb-0.5 tracking-widest uppercase bg-black/40 px-3 py-0.5 rounded-full border border-white/10"></h2>
+                
+                <!-- Image Container with robust direct proxy fallback -->
+                <div class="w-full h-[45px] md:h-[60px] flex items-center justify-center my-0.5">
+                    <img id="q_image" src="" alt="circuit item" class="transparent-img h-full max-h-[55px]" onerror="this.onerror=null; this.src='https://placehold.co/120x80/111827/FFF?text=Sci-Item';">
+                </div>
+                
+                <p id="q_text" class="text-xs md:text-sm font-bold leading-snug text-white drop-shadow-md w-full px-1"></p>
+            </div>
+
+            <!-- VS Layout for Choices -->
+            <div class="w-full flex relative px-1">
+                <!-- Center VS Text -->
+                <div class="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
+                    <div class="font-display text-3xl md:text-5xl text-white/10 vs-pulse italic">VS</div>
+                </div>
+
+                <!-- Player 1 Choices (Left) -->
+                <div class="w-1/2 flex flex-col justify-center gap-1.5 px-1 md:px-3 z-10" id="p1_options"></div>
+                
+                <!-- Player 2 Choices (Right) -->
+                <div class="w-1/2 flex flex-col justify-center gap-1.5 px-1 md:px-3 z-10" id="p2_options"></div>
+            </div>
+        </div>
+
+        <!-- Bottom Status -->
+        <div class="w-full flex justify-center z-20 pointer-events-auto pb-1">
+            <div id="status_message" class="glass-panel rounded-full px-4 py-1 text-xs text-yellow-400 font-semibold animate-pulse border border-yellow-500/50 shadow-[0_0_15px_rgba(234,179,8,0.2)]">
+                กำลังเริ่มต้นระบบกล้อง AI...
+            </div>
+        </div>
+    </div>
+
+    <!-- Knowledge Overlay (Post-Stage/Round Summary) -->
+    <div id="knowledge_overlay" class="absolute inset-0 z-40 flex items-center justify-center glass-panel hidden pointer-events-auto px-4 backdrop-blur-xl">
+        <div class="bg-black/95 p-5 md:p-6 rounded-3xl border border-white/20 max-w-md w-full text-center shadow-[0_0_50px_rgba(0,0,0,0.8)] animate-fade-in relative overflow-hidden">
+            <div class="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-sci-p1 via-white to-sci-p2"></div>
+            
+            <div id="round_winner_msg" class="text-lg md:text-xl font-black mb-2 tracking-wide drop-shadow-md"></div>
+            
+            <h2 class="text-sm font-bold text-gray-400 mb-2 flex items-center justify-center gap-2">
+                <svg class="w-4 h-4 text-yellow-400" fill="currentColor" viewBox="0 0 20 20"><path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4z"></path></svg>
+                <span id="knowledge_title_text">สรุปสาระสำคัญประจำด่าน</span>
+            </h2>
+            
+            <div class="h-[55px] flex items-center justify-center mb-2">
+                <img id="k_image" src="" alt="fact item" class="transparent-img h-full max-h-[50px]" onerror="this.onerror=null; this.src='https://placehold.co/120x80/111827/FFF?text=Fact';">
+            </div>
+            
+            <p id="k_text" class="text-xs md:text-sm font-medium leading-relaxed text-blue-50 mb-4 px-2"></p>
+            
+            <div class="w-full bg-gray-800 rounded-full h-1.5 mb-2 overflow-hidden">
+                <div id="k_progress" class="bg-gradient-to-r from-sci-p1 to-sci-p2 h-full transition-all duration-[50ms] ease-linear" style="width: 100%"></div>
+            </div>
+            <div class="flex justify-between items-center px-1">
+                <p class="text-gray-400 text-[11px]">ด่านถัดไปอัตโนมัติใน <span id="k_countdown" class="text-white font-bold">5</span> วินาที</p>
+                <button id="skip_knowledge_btn" class="text-xs bg-white/10 hover:bg-white/20 px-3 py-1 rounded-full transition-colors text-white font-medium border border-white/20">ถัดไป >></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start_screen" class="absolute inset-0 z-50 flex items-center justify-center glass-panel pointer-events-auto px-4 backdrop-blur-xl">
+        <div class="bg-[#0B1021]/95 p-6 rounded-3xl border border-white/20 max-w-md w-full text-center shadow-2xl animate-fade-in relative overflow-hidden">
+            <div class="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-sci-p1 via-purple-500 to-sci-p2"></div>
+            
+            <div class="font-display text-2xl md:text-3xl text-white mb-1 tracking-wider mt-2">AR SCI-QUEST</div>
+            <div class="text-sm md:text-base text-sci-p2 font-bold mb-3">วงจรไฟฟ้า <span class="text-sci-p1">3 เกมส์ (ด่านละ 3 ข้อ)</span></div>
+            
+            <div class="text-left text-xs text-gray-300 space-y-1.5 mb-5 bg-black/60 p-3.5 rounded-xl border border-white/10">
+                <p class="text-center font-bold text-white mb-1 border-b border-white/20 pb-1">วิธีเล่น (How to play)</p>
+                <ul class="list-disc pl-4 space-y-1">
+                    <li>แบ่งผู้เล่น 2 ฝั่ง ซ้าย (P1) และ ขวา (P2)</li>
+                    <li>ใช้ <span class="text-white font-semibold">การหันหน้า</span> เพื่อควบคุมเคอร์เซอร์เป้าหมาย</li>
+                    <li>จ้องที่คำตอบค้างไว้ <span class="text-white font-semibold">1.5 วินาที</span> เพื่อยืนยันเลือก</li>
+                    <li>มีทั้งหมด 3 ด่าน ด่านละ 3 ข้อ พร้อมดนตรีประกอบและเสียงเอฟเฟกต์!</li>
+                </ul>
+            </div>
+            
+            <button id="start_btn" class="w-full py-3 rounded-xl text-base font-bold bg-white text-black hover:bg-gray-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-[0_0_20px_rgba(255,255,255,0.3)]" disabled>
+                <span class="flex items-center justify-center gap-2">
+                    <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-black" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                    กำลังโหลดโมเดล AI...
+                </span>
+            </button>
+        </div>
+    </div>
+
+    <!-- End Screen -->
+    <div id="end_screen" class="absolute inset-0 z-50 flex items-center justify-center glass-panel hidden pointer-events-auto px-4 backdrop-blur-xl">
+        <div class="bg-sci-dark/95 p-6 md:p-8 rounded-3xl border border-white/30 max-w-md w-full text-center shadow-2xl animate-fade-in relative">
+            <h1 class="font-display text-2xl md:text-3xl mb-1 text-white tracking-widest">MATCH FINISHED!</h1>
+            <p class="text-gray-400 text-xs mb-5">สรุปผลการแข่งขันทั้ง 3 ด่าน (รวม 9 ข้อ)</p>
+            
+            <div id="winner_announcement" class="text-xl md:text-3xl font-black mb-5 py-3 border-y border-white/10 drop-shadow-lg bg-white/5 rounded-xl"></div>
+
+            <div class="flex justify-center items-center gap-4 mb-6 w-full">
+                <div class="glass-panel p-3 rounded-2xl w-2/5 border-2 border-sci-p1 bg-sci-p1/5 relative overflow-hidden">
+                    <div class="absolute inset-0 bg-gradient-to-b from-sci-p1/20 to-transparent"></div>
+                    <p class="text-sci-p1 font-bold mb-1 relative z-10 text-xs">PLAYER 1</p>
+                    <p id="final_p1_score" class="text-xl md:text-3xl font-black relative z-10 text-white drop-shadow-md">0</p>
+                </div>
+                <div class="font-display text-lg text-gray-600 self-center italic">VS</div>
+                <div class="glass-panel p-3 rounded-2xl w-2/5 border-2 border-sci-p2 bg-sci-p2/5 relative overflow-hidden">
+                    <div class="absolute inset-0 bg-gradient-to-b from-sci-p2/20 to-transparent"></div>
+                    <p class="text-sci-p2 font-bold mb-1 relative z-10 text-xs">PLAYER 2</p>
+                    <p id="final_p2_score" class="text-xl md:text-3xl font-black relative z-10 text-white drop-shadow-md">0</p>
+                </div>
+            </div>
+
+            <button id="restart_btn" class="px-6 py-3 w-full rounded-xl text-sm font-bold bg-white text-black hover:bg-gray-200 transition-all shadow-[0_0_20px_rgba(255,255,255,0.4)]">
+                PLAY AGAIN
+            </button>
+        </div>
+    </div>
+
+    <script>
+        let audioCtx = null;
+        let bgmInterval = null;
+        let bgmNoteIndex = 0;
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        // Start Sci-Fi Ambient Background Music Loop
+        function startBGM() {
+            if (bgmInterval) return;
+            initAudio();
+            
+            // Frequencies for an uplifting Sci-Fi Arpeggio Melody in C Major / Pentatonic
+            const melody = [261.63, 329.63, 392.00, 523.25, 587.33, 523.25, 392.00, 329.63];
+            const bassline = [130.81, 196.00, 164.81, 196.00];
+
+            bgmInterval = setInterval(() => {
+                if (!audioCtx || audioCtx.state !== 'running') return;
+                try {
+                    const now = audioCtx.currentTime;
+
+                    // Play upbeat synth melody note
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(melody[bgmNoteIndex], now);
+                    
+                    gain.gain.setValueAtTime(0.03, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+                    
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(now);
+                    osc.stop(now + 0.3);
+
+                    // Play rhythmic bass note every 4 steps
+                    if (bgmNoteIndex % 4 === 0) {
+                        const bassOsc = audioCtx.createOscillator();
+                        const bassGain = audioCtx.createGain();
+                        bassOsc.type = 'triangle';
+                        bassOsc.frequency.setValueAtTime(bassline[(bgmNoteIndex / 4) % bassline.length], now);
+                        
+                        bassGain.gain.setValueAtTime(0.05, now);
+                        bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+                        
+                        bassOsc.connect(bassGain);
+                        bassGain.connect(audioCtx.destination);
+                        bassOsc.start(now);
+                        bassOsc.stop(now + 0.5);
+                    }
+
+                    bgmNoteIndex = (bgmNoteIndex + 1) % melody.length;
+                } catch(e) {
+                    console.warn("BGM play error:", e);
+                }
+            }, 250);
+        }
+
+        function stopBGM() {
+            if (bgmInterval) {
+                clearInterval(bgmInterval);
+                bgmInterval = null;
+            }
+        }
+
+        // Play Correct Answer Chime (Magical ascending chord)
+        function playCorrectSound() {
+            try {
+                initAudio();
+                const now = audioCtx.currentTime;
+                [523.25, 659.25, 783.99, 1046.50].forEach((freq, i) => {
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + i * 0.08);
+                    gain.gain.setValueAtTime(0.15, now + i * 0.08);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.3);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(now + i * 0.08);
+                    osc.stop(now + i * 0.08 + 0.3);
+                });
+            } catch(e) { console.warn("Audio error:", e); }
+        }
+
+        // Play Wrong Answer Buzzer
+        function playWrongSound() {
+            try {
+                initAudio();
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(140, now);
+                osc.frequency.linearRampToValueAtTime(90, now + 0.25);
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now);
+                osc.stop(now + 0.25);
+            } catch(e) { console.warn("Audio error:", e); }
+        }
+
+        // Play Victory Fanfare
+        function playVictorySound() {
+            try {
+                initAudio();
+                const notes = [523.25, 659.25, 783.99, 1046.50, 783.99, 1046.50];
+                const times = [0, 0.15, 0.3, 0.45, 0.65, 0.85];
+                const durations = [0.12, 0.12, 0.12, 0.18, 0.12, 0.4];
+                
+                notes.forEach((freq, i) => {
+                    const now = audioCtx.currentTime + times[i];
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + durations[i]);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(now);
+                    osc.stop(now + durations[i]);
+                });
+            } catch(e) { console.warn("Audio error:", e); }
+        }
+
+        const gameStages = [
+            {
+                stageTitle: "ด่านที่ 1: แหล่งกำเนิดพลังงานไฟฟ้า",
+                summaryFact: "ถ่านไฟฉาย หรือเซลล์ไฟฟ้า ทำหน้าที่เป็นแหล่งกำเนิดพลังงานไฟฟ้า ดันกระแสไฟฟ้าให้ไหลผ่านวงจร",
+                summaryImage: "https://lh3.googleusercontent.com/d/1YSCXm9V82n9z4nc5BaPyjYd12zLOA2qq",
+                questions: [
+                    {
+                        title: "ด่านที่ 1 (ข้อ 1/3): แหล่งกำเนิดไฟฟ้า",
+                        image: "https://lh3.googleusercontent.com/d/1YSCXm9V82n9z4nc5BaPyjYd12zLOA2qq",
+                        question: "อุปกรณ์ใดทำหน้าที่เป็น 'แหล่งกำเนิดพลังงานไฟฟ้า' ให้กับวงจร?",
+                        choices: ["ถ่านไฟฉาย", "สายไฟ", "หลอดไฟ"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 1 (ข้อ 2/3): หน้าที่ของแบตเตอรี่",
+                        image: "https://lh3.googleusercontent.com/d/1YSCXm9V82n9z4nc5BaPyjYd12zLOA2qq",
+                        question: "พลังงานในถ่านไฟฉายถูกเปลี่ยนเป็นพลังงานใดในวงจรไฟฟ้า?",
+                        choices: ["พลังงานไฟฟ้า", "พลังงานลม", "พลังงานน้ำ"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 1 (ข้อ 3/3): ขั้วไฟฟ้า",
+                        image: "https://lh3.googleusercontent.com/d/1YSCXm9V82n9z4nc5BaPyjYd12zLOA2qq",
+                        question: "ถ่านไฟฉายทั่วไปมีกี่ขั้วหลักที่ใช้ต่อในวงจรไฟฟ้า?",
+                        choices: ["2 ขั้ว (+ และ -)", "1 ขั้วเดี่ยว", "4 ขั้วรอบทิศ"],
+                        correctIndex: 0
+                    }
+                ]
+            },
+            {
+                stageTitle: "ด่านที่ 2: ตัวนำและเส้นทางไฟฟ้า",
+                summaryFact: "สายไฟทำจากวัสดุตัวนำไฟฟ้า ยอมให้กระแสไฟฟ้าไหลผ่านเพื่อเชื่อมโยงพลังงานในวงจร",
+                summaryImage: "https://lh3.googleusercontent.com/d/1XUTSKbFRg4xmv5nh8f9EPtGy5WbZH7ot",
+                questions: [
+                    {
+                        title: "ด่านที่ 2 (ข้อ 1/3): ตัวนำไฟฟ้า",
+                        image: "https://lh3.googleusercontent.com/d/1XUTSKbFRg4xmv5nh8f9EPtGy5WbZH7ot",
+                        question: "สิ่งใดทำหน้าที่เป็น 'ตัวนำไฟฟ้า' เป็นทางผ่านให้กระแสไฟฟ้าไหลได้?",
+                        choices: ["สายไฟ", "ยางลบ", "เชือกฟาง"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 2 (ข้อ 2/3): วัสดุภายในสายไฟ",
+                        image: "https://lh3.googleusercontent.com/d/1XUTSKbFRg4xmv5nh8f9EPtGy5WbZH7ot",
+                        question: "ส่วนด้านในของสายไฟที่ยอมให้กระแสไฟฟ้าไหลผ่านได้ดีที่สุดคืออะไร?",
+                        choices: ["ทองแดง / โลหะ", "พลาสติกหนา", "กระดาษแข็ง"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 2 (ข้อ 3/3): ฉนวนไฟฟ้า",
+                        image: "https://lh3.googleusercontent.com/d/1XUTSKbFRg4xmv5nh8f9EPtGy5WbZH7ot",
+                        question: "วัสดุหุ้มภายนอกสายไฟทำจากพลาสติกเพื่อป้องกันไฟดูด เรียกว่าอะไร?",
+                        choices: ["ฉนวนไฟฟ้า", "ตัวนำไฟฟ้า", "แหล่งกำเนิด"],
+                        correctIndex: 0
+                    }
+                ]
+            },
+            {
+                stageTitle: "ด่านที่ 3: เครื่องใช้ไฟฟ้าและพลังงาน",
+                summaryFact: "หลอดไฟคือเครื่องใช้ไฟฟ้าที่ทำหน้าที่รับกระแสไฟฟ้าแล้วเปลี่ยนเป็นพลังงานแสงสว่างและความร้อน",
+                summaryImage: "https://lh3.googleusercontent.com/d/1pGyRWtEwFP6tAtswtqeYbvtcu015U0Ix",
+                questions: [
+                    {
+                        title: "ด่านที่ 3 (ข้อ 1/3): เครื่องใช้ไฟฟ้า",
+                        image: "https://lh3.googleusercontent.com/d/1pGyRWtEwFP6tAtswtqeYbvtcu015U0Ix",
+                        question: "อุปกรณ์ใดในวงจรนี้ทำหน้าที่ 'เปลี่ยนพลังงานไฟฟ้าเป็นพลังงานแสง'?",
+                        choices: ["หลอดไฟ", "สายไฟ", "ถ่านไฟฉาย"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 3 (ข้อ 2/3): สถานะวงจร",
+                        image: "https://lh3.googleusercontent.com/d/1pGyRWtEwFP6tAtswtqeYbvtcu015U0Ix",
+                        question: "เมื่อต่อวงจรไฟฟ้าครบถ้วนและหลอดไฟสว่าง เราเรียกว่าอะไร?",
+                        choices: ["วงจรปิด", "วงจรเปิด", "วงจรช็อต"],
+                        correctIndex: 0
+                    },
+                    {
+                        title: "ด่านที่ 3 (ข้อ 3/3): การควบคุมวงจร",
+                        image: "https://lh3.googleusercontent.com/d/1pGyRWtEwFP6tAtswtqeYbvtcu015U0Ix",
+                        question: "หากต้องการเปิด-ปิดหลอดไฟโดยไม่ต้องถอดสายไฟ ควรใช้อุปกรณ์ใด?",
+                        choices: ["สวิตช์ไฟฟ้า", "ถ่านสำรอง", "สายไฟยาว"],
+                        correctIndex: 0
+                    }
+                ]
+            }
+        ];
+
+        const state = {
+            currentStage: 0,
+            currentQuestionInStage: 0,
+            isPlaying: false,
+            isShowingKnowledge: false,
+            dwellThreshold: 1500,
+            players: [
+                { id: 1, score: 0, color: '#FF3366', cursor: {x:0, y:0}, target: {x:0, y:0}, hoverIndex: -1, dwell: 0, isActive: false, landmarks: null },
+                { id: 2, score: 0, color: '#00F0FF', cursor: {x:0, y:0}, target: {x:0, y:0}, hoverIndex: -1, dwell: 0, isActive: false, landmarks: null }
+            ]
+        };
+
+        const ui = {
+            video: document.getElementById('input_video'),
+            canvas: document.getElementById('output_canvas'),
+            ctx: document.getElementById('output_canvas').getContext('2d'),
+            screens: {
+                start: document.getElementById('start_screen'),
+                end: document.getElementById('end_screen'),
+                hud: document.getElementById('hud'),
+                game: document.getElementById('game_area'),
+                knowledge: document.getElementById('knowledge_overlay')
+            },
+            p1Options: document.getElementById('p1_options'),
+            p2Options: document.getElementById('p2_options'),
+            splitLine: document.getElementById('split_line'),
+            statusMsg: document.getElementById('status_message'),
+            startBtn: document.getElementById('start_btn'),
+            skipBtn: document.getElementById('skip_knowledge_btn')
+        };
+
+        function resizeCanvas() {
+            ui.canvas.width = window.innerWidth;
+            ui.canvas.height = window.innerHeight;
+            if(!state.isPlaying) {
+                state.players[0].target = { x: window.innerWidth * 0.25, y: window.innerHeight / 2 };
+                state.players[1].target = { x: window.innerWidth * 0.75, y: window.innerHeight / 2 };
+                state.players[0].cursor = {...state.players[0].target};
+                state.players[1].cursor = {...state.players[1].target};
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        let particles = [];
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 10 + 4;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.life = 1.0; this.decay = Math.random() * 0.018 + 0.012;
+                this.size = Math.random() * 7 + 3;
+            }
+            update() { this.x += this.vx; this.y += this.vy; this.life -= this.decay; }
+            draw(ctx) {
+                ctx.globalAlpha = Math.max(0, this.life);
+                ctx.fillStyle = this.color;
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill();
+                ctx.shadowBlur = 15; ctx.shadowColor = this.color; ctx.fill();
+                ctx.shadowBlur = 0; ctx.globalAlpha = 1.0;
+            }
+        }
+        function spawnParticles(x, y, color, count = 60) {
+            for(let i=0; i<count; i++) particles.push(new Particle(x, y, color));
+        }
+
+        const faceMesh = new FaceMesh({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+        faceMesh.setOptions({ maxNumFaces: 2, refineLandmarks: false, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+
+        faceMesh.onResults((results) => {
+            state.players[0].isActive = false;
+            state.players[1].isActive = false;
+            state.players[0].landmarks = null;
+            state.players[1].landmarks = null;
+
+            if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+                let detectedFaces = [];
+                
+                for(let i=0; i<results.multiFaceLandmarks.length; i++) {
+                    const landmarks = results.multiFaceLandmarks[i];
+                    if (landmarks && landmarks[1] && typeof landmarks[1].x === 'number') {
+                        const nose = landmarks[1];
+                        const screenX = (1 - nose.x) * window.innerWidth;
+                        const screenY = nose.y * window.innerHeight;
+                        detectedFaces.push({ landmarks, screenX, screenY });
+                    }
+                }
+
+                if (detectedFaces.length > 0) {
+                    detectedFaces.sort((a, b) => a.screenX - b.screenX);
+
+                    detectedFaces.forEach((face, index) => {
+                        if (index > 1) return;
+                        let pIndex = index;
+                        if (detectedFaces.length === 1) {
+                            pIndex = face.screenX < (window.innerWidth / 2) ? 0 : 1;
+                        }
+
+                        const p = state.players[pIndex];
+                        const halfW = window.innerWidth / 2;
+                        const centerX = pIndex === 0 ? halfW / 2 : halfW + (halfW / 2);
+                        const sensitivity = 1.4;
+                        const finalX = centerX + (face.screenX - centerX) * sensitivity;
+                        const finalY = (window.innerHeight / 2) + (face.screenY - window.innerHeight / 2) * sensitivity;
+
+                        p.target.x = Math.max(0, Math.min(window.innerWidth, finalX));
+                        p.target.y = Math.max(0, Math.min(window.innerHeight, finalY));
+                        p.isActive = true;
+                        p.landmarks = face.landmarks;
+                    });
+
+                    ui.statusMsg.innerText = `🟢 ตรวจพบผู้เล่น: ${detectedFaces.length}/2 คน`;
+                    ui.statusMsg.className = "glass-panel rounded-full px-4 py-1 text-xs text-green-400 font-bold border border-green-500/50 shadow-[0_0_15px_rgba(74,222,128,0.2)]";
+                }
+            } else {
+                ui.statusMsg.innerText = "🔴 ไม่พบใบหน้า (ใช้เมาส์หรือสัมผัสจอแทนได้)";
+                ui.statusMsg.className = "glass-panel rounded-full px-4 py-1 text-xs text-red-400 font-bold border border-red-500/50 shadow-[0_0_15px_rgba(248,113,113,0.2)]";
+            }
+        });
+
+        const camera = new Camera(ui.video, {
+            onFrame: async () => {
+                if(ui.startBtn.disabled) {
+                    ui.startBtn.disabled = false;
+                    ui.startBtn.innerHTML = "START GAME (เริ่มเกม)";
+                    ui.statusMsg.innerText = "✅ ระบบพร้อมแล้ว!";
+                }
+                await faceMesh.send({image: ui.video});
+            }, width: 1280, height: 720
+        });
+        
+        camera.start().catch(e => {
+            console.warn("Camera fallback active.");
+            ui.startBtn.disabled = false;
+            ui.startBtn.innerText = "PLAY WITH MOUSE / TOUCH";
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if(!state.isPlaying) return;
+            let pIndex = e.clientX < window.innerWidth / 2 ? 0 : 1;
+            state.players[pIndex].target = { x: e.clientX, y: e.clientY };
+            state.players[pIndex].isActive = true;
+        });
+        
+        function handleTouch(e) {
+            if(!state.isPlaying) return;
+            e.preventDefault();
+            for(let i = 0; i < e.touches.length; i++) {
+                let touch = e.touches[i];
+                let pIndex = touch.clientX < window.innerWidth / 2 ? 0 : 1;
+                state.players[pIndex].target = { x: touch.clientX, y: touch.clientY };
+                state.players[pIndex].isActive = true;
+            }
+        }
+        window.addEventListener('touchstart', handleTouch, {passive: false});
+        window.addEventListener('touchmove', handleTouch, {passive: false});
+
+        function loadQuestion() {
+            state.isShowingKnowledge = false;
+            const stage = gameStages[state.currentStage];
+            const q = stage.questions[state.currentQuestionInStage];
+            
+            document.getElementById('stage_title_label').innerText = `STAGE ${state.currentStage + 1}`;
+            document.getElementById('level_display').innerText = `ข้อ ${state.currentQuestionInStage + 1}/${stage.questions.length}`;
+            document.getElementById('q_title').innerText = q.title;
+            
+            const imgEl = document.getElementById('q_image');
+            imgEl.src = ""; 
+            setTimeout(() => { imgEl.src = q.image; }, 10);
+            
+            document.getElementById('q_text').innerText = q.question;
+
+            let indices = [0, 1, 2].sort(() => Math.random() - 0.5);
+            
+            function buildButtons(container, playerIndex, btnClass) {
+                container.innerHTML = '';
+                indices.forEach(idx => {
+                    let btn = document.createElement('div');
+                    btn.className = `glass-panel ${btnClass} rounded-xl p-1 text-center cursor-pointer flex items-center justify-center h-[55px] md:h-[68px] w-full max-w-[170px] mx-auto shadow-md backdrop-blur-md`;
+                    btn.innerHTML = `<span class="text-xs md:text-sm font-bold text-white drop-shadow-md w-full leading-snug px-1">${q.choices[idx]}</span>`;
+                    btn.dataset.originalIndex = idx;
+                    btn.dataset.player = playerIndex;
+                    container.appendChild(btn);
+                });
+            }
+
+            buildButtons(ui.p1Options, 0, 'btn-p1');
+            buildButtons(ui.p2Options, 1, 'btn-p2');
+
+            state.players.forEach(p => { 
+                p.hoverIndex = -1; p.dwell = 0;
+            });
+        }
+
+        function handleAnswer(playerIndex, btnDOM) {
+            if(state.isShowingKnowledge) return;
+            
+            const p = state.players[playerIndex];
+            const originalIndex = parseInt(btnDOM.dataset.originalIndex);
+            const stage = gameStages[state.currentStage];
+            const q = stage.questions[state.currentQuestionInStage];
+            const isCorrect = (originalIndex === q.correctIndex);
+
+            if (isCorrect) {
+                playCorrectSound();
+                p.score += 300;
+                document.getElementById(`p${playerIndex+1}_score`).innerText = p.score;
+                
+                btnDOM.classList.add('btn-correct');
+                let rect = btnDOM.getBoundingClientRect();
+                spawnParticles(rect.left + rect.width/2, rect.top + rect.height/2, p.color, 60);
+                
+                const containers = [ui.p1Options, ui.p2Options];
+                containers.forEach((container) => {
+                    Array.from(container.children).forEach(b => {
+                        if(b !== btnDOM) b.style.opacity = '0.2';
+                    });
+                });
+
+                if(state.currentQuestionInStage >= stage.questions.length - 1) {
+                    state.isShowingKnowledge = true;
+                    setTimeout(() => showStageKnowledge(playerIndex), 800);
+                } else {
+                    state.isShowingKnowledge = true;
+                    setTimeout(() => {
+                        state.currentQuestionInStage++;
+                        loadQuestion();
+                    }, 800);
+                }
+            } else {
+                playWrongSound();
+                btnDOM.classList.add('btn-wrong');
+                p.dwell = 0; p.hoverIndex = -1;
+                
+                btnDOM.style.transform = 'translateX(-5px)';
+                setTimeout(() => btnDOM.style.transform = 'translateX(5px)', 50);
+                setTimeout(() => btnDOM.style.transform = 'translateX(-5px)', 100);
+                setTimeout(() => btnDOM.style.transform = 'scale(0.95)', 150);
+            }
+        }
+
+        let kInterval;
+        function showStageKnowledge(winnerIndex) {
+            const stage = gameStages[state.currentStage];
+            
+            const winnerText = document.getElementById('round_winner_msg');
+            winnerText.innerText = `🎉 ผ่าน ${stage.stageTitle} สำเร็จ!`;
+            winnerText.style.color = state.players[winnerIndex].color;
+
+            document.getElementById('knowledge_title_text').innerText = `สาระสำคัญประจำ ${stage.stageTitle}`;
+
+            const kImg = document.getElementById('k_image');
+            kImg.src = "";
+            setTimeout(() => { kImg.src = stage.summaryImage; }, 10);
+            
+            document.getElementById('k_text').innerText = stage.summaryFact;
+            ui.screens.knowledge.classList.remove('hidden');
+            
+            let totalTime = 5000;
+            let elapsed = 0;
+            const progress = document.getElementById('k_progress');
+            const countdown = document.getElementById('k_countdown');
+            
+            if(kInterval) clearInterval(kInterval);
+            
+            const advance = () => {
+                clearInterval(kInterval);
+                ui.screens.knowledge.classList.add('hidden');
+                nextStageOrEnd();
+            };
+
+            ui.skipBtn.onclick = advance;
+
+            kInterval = setInterval(() => {
+                elapsed += 50;
+                progress.style.width = Math.max(0, 100 - (elapsed/totalTime)*100) + '%';
+                countdown.innerText = Math.ceil((totalTime - elapsed)/1000);
+                
+                if(elapsed >= totalTime) advance();
+            }, 50);
+        }
+
+        function nextStageOrEnd() {
+            state.currentStage++;
+            state.currentQuestionInStage = 0;
+            if(state.currentStage < gameStages.length) {
+                loadQuestion();
+            } else {
+                endGame();
+            }
+        }
+
+        function endGame() {
+            state.isPlaying = false;
+            stopBGM();
+            playVictorySound();
+            ui.screens.hud.classList.add('hidden');
+            ui.screens.game.classList.add('hidden');
+            ui.splitLine.classList.add('hidden');
+            ui.screens.end.classList.remove('hidden');
+
+            const p1 = state.players[0].score;
+            const p2 = state.players[1].score;
+            
+            document.getElementById('final_p1_score').innerText = p1;
+            document.getElementById('final_p2_score').innerText = p2;
+
+            const announce = document.getElementById('winner_announcement');
+            if(p1 > p2) {
+                announce.innerHTML = `🏆 <span class="text-sci-p1">PLAYER 1 WINS!</span>`;
+                spawnParticles(window.innerWidth*0.3, window.innerHeight/2, state.players[0].color, 100);
+            } else if(p2 > p1) {
+                announce.innerHTML = `🏆 <span class="text-sci-p2">PLAYER 2 WINS!</span>`;
+                spawnParticles(window.innerWidth*0.7, window.innerHeight/2, state.players[1].color, 100);
+            } else {
+                announce.innerHTML = `<span class="text-white">🤝 DRAW! (เสมอกัน)</span>`;
+            }
+        }
+
+        ui.startBtn.addEventListener('click', () => {
+            initAudio();
+            startBGM();
+            ui.screens.start.classList.add('hidden');
+            ui.screens.end.classList.add('hidden');
+            ui.screens.hud.classList.remove('hidden');
+            ui.screens.game.classList.remove('hidden');
+            ui.splitLine.classList.remove('hidden');
+            
+            state.currentStage = 0;
+            state.currentQuestionInStage = 0;
+            state.players.forEach(p => { 
+                p.score = 0; p.dwell = 0;
+                p.cursor = { x: p.id === 1 ? window.innerWidth*0.25 : window.innerWidth*0.75, y: window.innerHeight/2 };
+            });
+            document.getElementById('p1_score').innerText = "0";
+            document.getElementById('p2_score').innerText = "0";
+            
+            state.isPlaying = true;
+            loadQuestion();
+        });
+        
+        document.getElementById('restart_btn').addEventListener('click', () => ui.startBtn.click());
+
+        let lastTime = 0;
+        
+        function checkCollision(playerIndex, container, deltaTime) {
+            const p = state.players[playerIndex];
+            const buttons = Array.from(container.children);
+            let isHoveringAny = false;
+
+            for(let i=0; i<buttons.length; i++) {
+                const btn = buttons[i];
+                if(btn.classList.contains('btn-wrong')) continue;
+
+                const rect = btn.getBoundingClientRect();
+                const padding = 8;
+                
+                if(p.cursor.x >= rect.left - padding && p.cursor.x <= rect.right + padding &&
+                   p.cursor.y >= rect.top - padding && p.cursor.y <= rect.bottom + padding) {
+                    
+                    isHoveringAny = true;
+                    btn.classList.add('hovered');
+                    
+                    if(p.hoverIndex === i) {
+                        p.dwell += deltaTime;
+                        if(p.dwell >= state.dwellThreshold) handleAnswer(playerIndex, btn);
+                    } else {
+                        p.hoverIndex = i; p.dwell = 0;
+                    }
+                } else {
+                    btn.classList.remove('hovered');
+                }
+            }
+
+            if(!isHoveringAny) {
+                p.hoverIndex = -1;
+                p.dwell = Math.max(0, p.dwell - (deltaTime * 3));
+            }
+        }
+
+        function drawFaceFallback(p) {
+            if (!p.landmarks || !p.landmarks[1]) return;
+            const ctx = ui.ctx;
+            ctx.save(); ctx.translate(ui.canvas.width, 0); ctx.scale(-1, 1);
+            
+            if (typeof FACEMESH_TESSELLATION !== 'undefined') {
+                ctx.strokeStyle = p.color; ctx.lineWidth = 0.5; ctx.globalAlpha = 0.3;
+                drawConnectors(ctx, p.landmarks, FACEMESH_TESSELLATION, {color: p.color, lineWidth: 1});
+            } else {
+                ctx.fillStyle = p.color; ctx.globalAlpha = 0.5;
+                for (let i = 0; i < p.landmarks.length; i += 4) {
+                    const pt = p.landmarks[i];
+                    if (pt && typeof pt.x === 'number') {
+                        ctx.beginPath(); ctx.arc(pt.x * ui.canvas.width, pt.y * ui.canvas.height, 1.2, 0, 2 * Math.PI); ctx.fill();
+                    }
+                }
+            }
+            
+            const nose = p.landmarks[1];
+            if (nose && typeof nose.x === 'number') {
+                ctx.globalAlpha = 1; ctx.shadowBlur = 10; ctx.shadowColor = p.color; ctx.fillStyle = p.color;
+                ctx.beginPath(); ctx.arc(nose.x * ui.canvas.width, nose.y * ui.canvas.height, 4, 0, 2 * Math.PI); ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        function drawCursor(p) {
+            const ctx = ui.ctx;
+            ctx.beginPath(); ctx.arc(p.cursor.x, p.cursor.y, 14, 0, Math.PI*2);
+            ctx.strokeStyle = p.color; ctx.lineWidth = 2; 
+            ctx.shadowBlur = 8; ctx.shadowColor = p.color; ctx.stroke();
+            ctx.shadowBlur = 0;
+
+            ctx.beginPath(); ctx.arc(p.cursor.x, p.cursor.y, 3, 0, Math.PI*2);
+            ctx.fillStyle = '#FFF'; ctx.fill();
+
+            if (p.dwell > 0) {
+                const prog = Math.min(1, p.dwell / state.dwellThreshold);
+                ctx.beginPath();
+                ctx.arc(p.cursor.x, p.cursor.y, 20, -Math.PI/2, (-Math.PI/2) + (Math.PI*2*prog));
+                ctx.strokeStyle = '#FFF'; ctx.lineWidth = 3; ctx.stroke();
+            }
+        }
+
+        function render(time) {
+            const dt = time - lastTime; lastTime = time;
+
+            state.players.forEach(p => {
+                p.cursor.x += (p.target.x - p.cursor.x) * 0.15;
+                p.cursor.y += (p.target.y - p.cursor.y) * 0.15;
+            });
+
+            if(state.isPlaying && !state.isShowingKnowledge) {
+                checkCollision(0, ui.p1Options, dt);
+                checkCollision(1, ui.p2Options, dt);
+            }
+
+            const ctx = ui.ctx;
+            ctx.clearRect(0, 0, ui.canvas.width, ui.canvas.height);
+
+            if (ui.video.readyState === 4) {
+                ctx.save(); ctx.translate(ui.canvas.width, 0); ctx.scale(-1, 1);
+                const vRatio = ui.video.videoWidth / ui.video.videoHeight;
+                const cRatio = ui.canvas.width / ui.canvas.height;
+                let w, h, x, y;
+                
+                if(cRatio > vRatio) { w = ui.canvas.width; h = w/vRatio; x = 0; y = (ui.canvas.height-h)/2; } 
+                else { h = ui.canvas.height; w = h*vRatio; y = 0; x = (ui.canvas.width-w)/2; }
+                
+                ctx.globalAlpha = 0.25; 
+                ctx.drawImage(ui.video, x, y, w, h);
+                ctx.restore();
+            }
+
+            state.players.forEach(p => { if(p.landmarks) drawFaceFallback(p); });
+            
+            for(let i=particles.length-1; i>=0; i--) {
+                let pt = particles[i]; pt.update(); pt.draw(ctx);
+                if(pt.life <= 0) particles.splice(i, 1);
+            }
+
+            if(state.isPlaying) {
+                drawCursor(state.players[0]);
+                drawCursor(state.players[1]);
+            }
+
+            requestAnimationFrame(render);
+        }
+        
+        requestAnimationFrame((t) => { lastTime = t; render(t); });
+    </script>
+</body>
+</html>
